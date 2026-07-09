@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>4갈래 사거리 단차 표현 3D (PgUp 전진 / PgDn 후진)</title>
+<style>
+html, body {
+margin: 0;
+width: 100%;
+height: 100%;
+overflow: hidden;
+background: #87c0e6;
+font-family: system-ui, sans-serif;
+}
+#ui {
+position: fixed;
+top: 12px;
+left: 12px;
+color: #fff;
+background: rgba(0,0,0,0.35);
+padding: 10px 12px;
+border-radius: 10px;
+font-size: 14px;
+line-height: 1.5;
+z-index: 10;
+user-select: none;
+pointer-events: none;
+max-width: 430px;
+backdrop-filter: blur(4px);
+}
+#crosshair {
+position: fixed;
+left: 50%;
+top: 50%;
+width: 8px;
+height: 8px;
+margin-left: -4px;
+margin-top: -4px;
+border: 1px solid rgba(255,255,255,0.55);
+border-radius: 50%;
+box-sizing: border-box;
+z-index: 9;
+pointer-events: none;
+opacity: 0.8;
+}
+#overlay {
+position: fixed;
+inset: 0;
+background: radial-gradient(circle at center, rgba(255,255,255,0.02), rgba(0,0,0,0.18));
+pointer-events: none;
+z-index: 8;
+}
+</style>
+</head>
+<body>
+<div id="ui">
+방향키로 자유롭게 이동/회전<br/>
+<strong style="color: #ccccff;">PgUp 키: 앞으로 이동 / PgDn 키: 뒤로 이동</strong><br/>
+횡단보도는 흰검흰검 줄무늬<br/>
+도로/비도로 단차 약 5cm<br/>
+차량 간 충돌 감지 및 겹침 방지 적용<br/>
+도로 경계 진입/이탈 시 휠체어 쿵 충격 추가
+</div>
+<div id="crosshair"></div>
+<div id="overlay"></div>
+
+<script type="module">
+import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc7e6);
+scene.fog = new THREE.Fog(0x9cc7e6, 16, 220);
+
+const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.1, 500);
+camera.position.set(0, 1.8, 10);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x556655, 1.15));
+const sun = new THREE.DirectionalLight(0xfff2d8, 1.45);
+sun.position.set(-20, 35, 15);
+scene.add(sun);
+
+const ROAD_HALF = 4.4;
+const ROAD_Y = 0.05;
+const GROUND_Y = 0.0;
+
+function roadTexture() {
+const canvas = document.createElement('canvas');
+canvas.width = 1024;
+canvas.height = 1024;
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#66655f';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+for (let y = 0; y < canvas.height; y += 2) {
+for (let x = 0; x < canvas.width; x += 2) {
+const n = 82 + Math.floor(Math.random() * 43);
+ctx.fillStyle = `rgb(${n},${n},${n - 4})`;
+ctx.fillRect(x, y, 2, 2);
+}
+}
+return new THREE.CanvasTexture(canvas);
+}
+
+const tex = roadTexture();
+tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+tex.repeat.set(1, 12);
+
+function makeRoad(w, h, rotY) {
+const geo = new THREE.PlaneGeometry(w, h, 28, 140);
+geo.rotateX(-Math.PI / 2);
+const p = geo.attributes.position;
+for (let i = 0; i < p.count; i++) {
+const vx = p.getX(i);
+const vz = p.getZ(i);
+const bump = Math.sin(vz * 0.9 + vx * 2.7) * 0.03 + Math.cos(vz * 2.1 + vx * 3.4) * 0.014 + (Math.random() - 0.5) * 0.01;
+p.setY(i, bump);
+}
+geo.computeVertexNormals();
+const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, color: 0x8a8a84, roughness: 1 }));
+mesh.rotation.y = rotY;
+mesh.position.y = ROAD_Y;
+scene.add(mesh);
+}
+
+makeRoad(8.8, 170, 0);
+makeRoad(170, 8.8, Math.PI / 2);
+
+const ground = new THREE.Mesh(
+new THREE.PlaneGeometry(320, 320).rotateX(-Math.PI / 2),
+new THREE.MeshStandardMaterial({ color: 0x6f8046, roughness: 1 })
+);
+ground.position.y = GROUND_Y;
+scene.add(ground);
+
+function makeCrosswalk(x, z, rotY) {
+const group = new THREE.Group();
+const stripeCount = 10;
+const stripeW = 0.42;
+const gapW = 0.26;
+const totalW = stripeCount * stripeW + (stripeCount - 1) * gapW;
+for (let i = 0; i < stripeCount; i++) {
+const stripe = new THREE.Mesh(
+new THREE.PlaneGeometry(stripeW, 5.6),
+new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+stripe.rotation.x = -Math.PI / 2;
+stripe.position.x = -totalW / 2 + stripeW / 2 + i * (stripeW + gapW);
+stripe.position.y = 0.025;
+group.add(stripe);
+}
+const darkBase = new THREE.Mesh(
+new THREE.PlaneGeometry(totalW + 0.2, 5.8),
+new THREE.MeshBasicMaterial({ color: 0x111111 })
+);
+darkBase.rotation.x = -Math.PI / 2;
+darkBase.position.y = 0.024;
+darkBase.position.z = -0.01;
+group.add(darkBase);
+group.rotation.y = rotY;
+group.position.set(x, ROAD_Y + 0.01, z);
+scene.add(group);
+}
+
+makeCrosswalk(0, -5.0, 0);
+makeCrosswalk(0, 5.0, 0);
+makeCrosswalk(-5.0, 0, Math.PI / 2);
+makeCrosswalk(5.0, 0, Math.PI / 2);
+
+function trafficLight(x, z, rotY) {
+const group = new THREE.Group();
+const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 5.4, 8), new THREE.MeshStandardMaterial({ color: 0x666666, roughness: 1 }));
+pole.position.y = 2.7;
+group.add(pole);
+const arm = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.12, 0.12), new THREE.MeshStandardMaterial({ color: 0x666666, roughness: 1 }));
+arm.position.set(0.9, 4.8, 0);
+group.add(arm);
+const box = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.95, 0.34), new THREE.MeshStandardMaterial({ color: 0x202020, roughness: 1 }));
+box.position.set(1.75, 4.35, 0);
+group.add(box);
+
+const red = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshBasicMaterial({ color: 0x330000 }));
+const yellow = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshBasicMaterial({ color: 0x221100 }));
+const green = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshBasicMaterial({ color: 0x003300 }));
+red.position.set(1.75, 4.63, 0.18);
+yellow.position.set(1.75, 4.35, 0.18);
+green.position.set(1.75, 4.07, 0.18);
+group.add(red, yellow, green);
+
+group.rotation.y = rotY;
+group.position.set(x, 0, z);
+scene.add(group);
+return { red, yellow, green };
+}
+
+const signals = [
+trafficLight(-6, -6, Math.PI / 2),
+trafficLight(6, -6, -Math.PI / 2),
+trafficLight(-6, 6, Math.PI / 2),
+trafficLight(6, 6, -Math.PI / 2)
+];
+
+function signTexture(text) {
+const canvas = document.createElement('canvas');
+canvas.width = 512;
+canvas.height = 256;
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#f5f1dc';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.strokeStyle = '#8d6f43';
+ctx.lineWidth = 18;
+ctx.strokeRect(20, 20, 472, 216);
+ctx.fillStyle = '#6b2b1c';
+ctx.font = 'bold 72px sans-serif';
+ctx.textAlign = 'center';
+ctx.textBaseline = 'middle';
+ctx.fillText(text, 256, 128);
+return new THREE.CanvasTexture(canvas);
+}
+
+function windowsTexture(rows, cols) {
+const canvas = document.createElement('canvas');
+canvas.width = 512;
+canvas.height = 512;
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#cfc6b0';
+ctx.fillRect(0, 0, 512, 512);
+const cellW = 512 / cols;
+const cellH = 512 / rows;
+for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+ctx.fillStyle = Math.random() > 0.35 ? '#6f8fb0' : '#3c4f63';
+ctx.fillRect(c * cellW + 10, r * cellH + 10, cellW - 20, cellH - 20);
+}
+return new THREE.CanvasTexture(canvas);
+}
+
+function addBuilding(x, z, w, h, d, color, roofColor, signText, floors = 3, rotY = 0) {
+const group = new THREE.Group();
+const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, roughness: 1 }));
+body.position.y = h / 2;
+group.add(body);
+const roof = new THREE.Mesh(new THREE.BoxGeometry(w + 0.2, 0.35, d + 0.2), new THREE.MeshStandardMaterial({ color: roofColor, roughness: 1 }));
+roof.position.y = h + 0.175;
+group.add(roof);
+const winTex = windowsTexture(Math.max(2, floors * 2), 3);
+const winMat = new THREE.MeshBasicMaterial({ map: winTex, transparent: true, opacity: 0.64 });
+const frontWindows = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.78, h * 0.72), winMat);
+frontWindows.position.set(0, h * 0.52, d / 2 + 0.02);
+group.add(frontWindows);
+const sideWindows = new THREE.Mesh(new THREE.PlaneGeometry(d * 0.78, h * 0.72), winMat);
+sideWindows.rotation.y = Math.PI / 2;
+sideWindows.position.set(w / 2 + 0.02, h * 0.52, 0);
+group.add(sideWindows);
+
+const doorW = Math.max(0.95, w * 0.28);
+const doorH = Math.max(1.7, h * 0.30);
+const door = new THREE.Mesh(new THREE.PlaneGeometry(doorW, doorH), new THREE.MeshBasicMaterial({ color: 0x4d2f1d }));
+door.position.set(0, doorH / 2, d / 2 + 0.06);
+group.add(door);
+
+const doorFrame = new THREE.Mesh(new THREE.BoxGeometry(doorW + 0.22, doorH + 0.20, 0.08), new THREE.MeshBasicMaterial({ color: 0x2a1a10 }));
+doorFrame.position.set(0, doorH / 2, d / 2 + 0.02);
+group.add(doorFrame);
+
+const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.04), new THREE.MeshBasicMaterial({ color: 0xd8c08a }));
+handle.position.set(doorW * 0.24, doorH * 0.52, d / 2 + 0.08);
+group.add(handle);
+
+const sign = new THREE.Mesh(new THREE.PlaneGeometry(w * 0.82, h * 0.22), new THREE.MeshBasicMaterial({ map: signTexture(signText) }));
+sign.position.set(0, h * 0.78, d / 2 + 0.02);
+group.add(sign);
+
+group.position.set(x, 0, z);
+group.rotation.y = rotY;
+scene.add(group);
+}
+
+const roofColors = [0x7a4b2a, 0x141414, 0x9a1e1e];
+const names = ['미용실', '슈퍼마트', '부동산', '칼국수', '약국', '정육점', '문구점', '세탁소'];
+let idx = 0;
+for (let side of [-1, 1]) {
+for (let i = -12; i <= 12; i++) {
+const x = side * (11.5 + Math.random() * 6.5);
+const z = i * 4.6 + (side > 0 ? 1.8 : -1.8) + (Math.random() * 1.0 - 0.5);
+const floors = 2 + (i % 7 === 0 ? 5 : (i % 5 === 0 ? 3 : Math.floor(Math.random() * 4)));
+const h = 3.8 + floors * 1.15;
+const w = 3.6 + Math.random() * 2.0;
+const d = 3.9 + Math.random() * 1.3;
+const roof = roofColors[(idx + i + 8) % roofColors.length];
+const color = [0xd7c7a6, 0xd2d6be, 0xcdb7a1, 0xe0c6a4, 0xd8c4ad][(idx + i + 8) % 5];
+addBuilding(x, z, w, h, d, color, roof, names[idx % names.length], floors, side > 0 ? Math.PI / 2 : -Math.PI / 2);
+idx++;
+}
+}
+
+function makeCar(color = 0xff3333) {
+const group = new THREE.Group();
+const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.7, 3.6), new THREE.MeshStandardMaterial({ color, roughness: 0.8 }));
+body.position.y = 0.55;
+group.add(body);
+const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.5, 1.6), new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.9 }));
+top.position.set(0, 0.95, -0.1);
+group.add(top);
+return group;
+}
+
+const lanes = [
+{ type: 'x', z: -2.2, dir: 1 },
+{ type: 'x', z: 2.2, dir: -1 },
+{ type: 'z', x: -2.2, dir: 1 },
+{ type: 'z', x: 2.2, dir: -1 }
+];
+
+const cars = [];
+const CAR_WIDTH = 1.9;
+const CAR_LENGTH = 3.6;
+const SAFE_DISTANCE = CAR_LENGTH + 1.0; // 최소 안전 거리
+
+for (let i = 0; i < 24; i++) {
+const lane = lanes[i % lanes.length];
+const car = makeCar([0xe44, 0x3f7dbf, 0xf0b000, 0x3a8f4d, 0x9a59b5][i % 5]);
+car.userData = { speed: 2.8 + Math.random() * 4, lane };
+
+// 차들이 겹치지 않도록 초기 위치 설정
+let initialPos;
+let isOverlapping = true;
+let attempts = 0;
+
+while (isOverlapping && attempts < 100) {
+if (lane.type === 'x') {
+initialPos = { x: -70 + Math.random() * 140, y: 0, z: lane.z };
+} else {
+initialPos = { x: lane.x, y: 0, z: -70 + Math.random() * 140 };
+}
+
+isOverlapping = false;
+for (let otherCar of cars) {
+if (otherCar.userData.lane === lane) {
+const distance = Math.abs(lane.type === 'x' ? initialPos.x - otherCar.position.x : initialPos.z - otherCar.position.z);
+if (distance < SAFE_DISTANCE) {
+isOverlapping = true;
+break;
+}
+}
+}
+attempts++;
+}
+
+car.position.set(initialPos.x, initialPos.y, initialPos.z);
+scene.add(car);
+cars.push(car);
+}
+
+const keys = {};
+window.addEventListener('keydown', (e) => keys[e.code] = true);
+window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+let yaw = Math.PI;
+const clock = new THREE.Clock();
+
+function isRoadZone(x, z) {
+return Math.abs(x) <= ROAD_HALF || Math.abs(z) <= ROAD_HALF;
+}
+
+function clampToRoad(pos) {
+pos.y = isRoadZone(pos.x, pos.z) ? ROAD_Y + 1.80 : GROUND_Y + 1.80;
+}
+
+clampToRoad(camera.position);
+camera.rotation.order = 'YXZ';
+
+function lightState(t) {
+const cycle = t % 18;
+if (cycle < 7) return 'NS_GO';
+if (cycle < 9) return 'ALL_STOP';
+if (cycle < 16) return 'EW_GO';
+return 'ALL_STOP';
+}
+
+// 충돌 및 단차 충격 관련 변수
+const CAR_BOUNDS = { x: 1.9, y: 1.2, z: 3.6 }; 
+let lastCollisionTime = 0;
+let isShaking = false;
+let shakeIntensity = 0.3; // 기본 자동차 충돌 강도
+let shakeDuration = 0.4; // 기본 자동차 충돌 지속 시간
+let wasOnRoad = isRoadZone(camera.position.x, camera.position.z); // 이전 프레임의 도로 여부
+
+// 충격 효과 적용 함수
+function applyShake(intensity, duration) {
+lastCollisionTime = performance.now() * 0.001;
+shakeIntensity = intensity;
+shakeDuration = duration;
+isShaking = true;
+}
+
+// 자동차 충돌 감지 함수
+function checkCarCollision() {
+const currentTime = performance.now() * 0.001;
+if (currentTime - lastCollisionTime < 0.5) return; 
+
+const camPos = camera.position;
+const camBounds = { x: 0.5, y: 1.8, z: 0.5 }; 
+
+for (let car of cars) {
+const carPos = car.position;
+const carRot = car.rotation.y;
+
+let carW = CAR_BOUNDS.x;
+let carD = CAR_BOUNDS.z;
+if (Math.abs(carRot) > Math.PI / 4 && Math.abs(carRot) < 3 * Math.PI / 4) {
+carW = CAR_BOUNDS.z;
+carD = CAR_BOUNDS.x;
+}
+
+if (
+camPos.x + camBounds.x / 2 > carPos.x - carW / 2 &&
+camPos.x - camBounds.x / 2 < carPos.x + carW / 2 &&
+camPos.z + camBounds.z / 2 > carPos.z - carD / 2 &&
+camPos.z - camBounds.z / 2 < carPos.z + carD / 2
+) {
+applyShake(0.3, 0.4); // 자동차 충돌: 약한 강도, 긴 지속 시간
+return;
+}
+}
+}
+
+// 도로 단차 충격 감지 함수 (휠체어 쿵!)
+function checkRoadStepBumps() {
+if (isShaking) return; // 이미 흔들리는 중이면 스킵
+
+const isOnRoad = isRoadZone(camera.position.x, camera.position.z);
+
+if (isOnRoad !== wasOnRoad) {
+// 상태 변화 감지 (인도<->도로)
+applyShake(0.6, 0.15); // 단차 충격: 강한 강도, 짧은 지속 시간 (쿵!)
+wasOnRoad = isOnRoad; // 상태 업데이트
+}
+}
+
+
+function animate() {
+requestAnimationFrame(animate);
+const dt = Math.min(clock.getDelta(), 0.033);
+const t = performance.now() * 0.001;
+
+// 방향키 회전
+if (keys['ArrowLeft']) yaw += 1.35 * dt;
+if (keys['ArrowRight']) yaw -= 1.35 * dt;
+
+const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+
+// PgUp/PgDn 키 조작 방식 전진/후진 정상화
+// PgUp 키: 앞으로 이동
+if (keys['PageUp']) camera.position.addScaledVector(forward, 4.2 * dt);
+// PgDn 키: 뒤로 이동
+if (keys['PageDown']) camera.position.addScaledVector(forward, -3.0 * dt);
+
+// 기본 방향키 상/하 이동 (PgUp/PgDn과 동일하게 설정)
+if (keys['ArrowUp']) camera.position.addScaledVector(forward, 4.2 * dt);
+if (keys['ArrowDown']) camera.position.addScaledVector(forward, -3.0 * dt);
+
+clampToRoad(camera.position); // 단차에 맞춰 높이 실시간 조정
+checkCarCollision(); // 자동차 충돌 검사
+checkRoadStepBumps(); // 도로 단차 충격 검사 (휠체어 쿵!)
+
+if (isShaking) {
+const shakeTime = t - lastCollisionTime;
+if (shakeTime < shakeDuration) {
+// 충격 효과: 카메라 흔들림 (세로 방향 강하게)
+const shakeAmount = (1 - shakeTime / shakeDuration) * shakeIntensity;
+camera.position.y += Math.sin(t * 70) * shakeAmount; // 단차 충격은 더 빠르게 진동
+camera.rotation.x = THREE.MathUtils.degToRad(-1.8) + (Math.random() - 0.5) * shakeAmount;
+} else {
+// 충격 효과 종료
+isShaking = false;
+camera.rotation.x = THREE.MathUtils.degToRad(-1.8);
+}
+} else {
+camera.rotation.x = THREE.MathUtils.degToRad(-1.8);
+}
+
+camera.rotation.y = yaw;
+
+const state = lightState(t);
+signals.forEach((s, idx) => {
+const ns = state === 'NS_GO';
+const ew = state === 'EW_GO';
+s.red.material.color.set(state === 'ALL_STOP' ? 0xff3b30 : 0x330000);
+s.yellow.material.color.set(state === 'ALL_STOP' ? 0x553300 : 0x221100);
+s.green.material.color.set(((idx < 2 && ew) || (idx >= 2 && ns)) ? 0x22dd55 : 0x003300);
+});
+
+cars.forEach((car) => {
+const lane = car.userData.lane;
+const go = (state !== 'ALL_STOP') && ((lane.type === 'x' && state === 'EW_GO') || (lane.type === 'z' && state === 'NS_GO'));
+const sp = car.userData.speed * dt * (go ? 1.8 : 0);
+
+let nextPosition = car.position.clone();
+if (lane.type === 'x') {
+nextPosition.x += lane.dir * sp;
+car.rotation.y = lane.dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+if (nextPosition.x > 74) nextPosition.x = -74;
+if (nextPosition.x < -74) nextPosition.x = 74;
+} else {
+nextPosition.z += lane.dir * sp;
+car.rotation.y = lane.dir > 0 ? 0 : Math.PI;
+if (nextPosition.z > 74) nextPosition.z = -74;
+if (nextPosition.z < -74) nextPosition.z = 74;
+}
+
+// 이동 전 다른 차와의 거리 확인 (충돌 감지 및 겹침 방지)
+let canMove = true;
+for (let otherCar of cars) {
+if (otherCar !== car && otherCar.userData.lane === lane) {
+// 동일 차선에 있는 다른 차량과의 거리 계산
+let distance;
+if (lane.type === 'x') {
+// 차선 방향에 따른 거리 계산
+distance = lane.dir * (otherCar.position.x - car.position.x);
+} else {
+distance = lane.dir * (otherCar.position.z - car.position.z);
+}
+
+// 앞차와의 거리가 안전 거리보다 작으면 정지
+if (distance > 0 && distance < SAFE_DISTANCE) {
+canMove = false;
+break;
+}
+}
+}
+
+if (canMove) {
+car.position.copy(nextPosition);
+}
+
+car.position.y = 0.02;
+});
+
+renderer.render(scene, camera);
+}
+
+animate();
+
+window.addEventListener('resize', () => {
+camera.aspect = window.innerWidth / window.innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
